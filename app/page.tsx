@@ -25,7 +25,7 @@ export default function Page() {
             <div className="flex min-w-0 flex-col gap-6">
               <UploadForm />
               <PedidoAdmin />
-              <RankingAportantes />
+              {/* <RankingAportantes /> */}
             </div>
           </div>
         ) : (
