@@ -476,12 +476,7 @@ function FilaMaterial({ archivo, descargable }: { archivo: FilaArchivo; descarga
           {archivo.anio && <span className="tabular-nums">{archivo.anio}</span>}
           <span aria-hidden="true">·</span>
           <span className="tabular-nums">{formatearTamano(archivo.tamano)}</span>
-          {archivo.autor && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>por {archivo.autor}</span>
-            </>
-          )}
+
           {archivo.descargas > 0 && (
             <>
               <span aria-hidden="true">·</span>
