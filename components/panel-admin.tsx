@@ -8,6 +8,7 @@ import {
   HardDrive,
   Inbox,
   Loader2,
+  Pencil,
   RotateCw,
   Search,
   ShieldCheck,
@@ -21,8 +22,10 @@ import {
   adminCambiarRol,
   adminDatos,
   adminEliminar,
+  adminRenombrar,
   adminResolver,
   formatearTamano,
+  limpiarTexto,
   useRepositorio,
   type Archivo,
   type EspacioDrive,
@@ -47,6 +50,7 @@ const ETIQUETA: Record<Rol, string> = {
 const ORDEN_ROL: Record<Rol, number> = { admin: 0, colaborador: 1, lector: 2, bloqueado: 3 }
 const POR_TANDA = 25
 const POR_TANDA_ARCHIVOS = 20
+const MAX_LARGO_NOMBRE = 150
 
 const formatoFecha = new Intl.DateTimeFormat('es-AR', {
   day: 'numeric',
@@ -587,6 +591,42 @@ function FilaArchivoAdmin({
   const { mutate: recargarListado } = useRepositorio()
   const [eliminando, setEliminando] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [editando, setEditando] = useState(false)
+  const [nuevoNombre, setNuevoNombre] = useState('')
+  const [guardando, setGuardando] = useState(false)
+  const punto = archivo.nombre.lastIndexOf('.')
+  const base = punto > 0 ? archivo.nombre.slice(0, punto) : archivo.nombre
+  const extension = punto > 0 ? archivo.nombre.slice(punto) : ''
+  const ocupado = eliminando || guardando
+
+  function empezarEdicion() {
+    setError(null)
+    setNuevoNombre(base)
+    setEditando(true)
+  }
+
+  async function guardarNombre() {
+    const limpio = limpiarTexto(nuevoNombre, MAX_LARGO_NOMBRE)
+    if (!limpio) {
+      setError('El nombre no puede quedar vacío.')
+      return
+    }
+    if (limpio === base) {
+      setEditando(false)
+      return
+    }
+    setError(null)
+    setGuardando(true)
+    try {
+      await adminRenombrar(obtenerToken(), archivo.clave, limpio)
+      setEditando(false)
+      await recargarListado()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo cambiar el nombre.')
+    } finally {
+      setGuardando(false)
+    }
+  }
 
   async function eliminar() {
     if (
@@ -611,7 +651,59 @@ function FilaArchivoAdmin({
   return (
     <li className="flex items-center gap-3 px-4 py-3 sm:px-5">
       <div className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-sm font-medium">{archivo.nombre}</span>
+        {editando ? (
+          <form
+            className="flex items-center gap-1.5"
+            onSubmit={(e) => {
+              e.preventDefault()
+              guardarNombre()
+            }}
+          >
+            <input
+              autoFocus
+              value={nuevoNombre}
+              disabled={guardando}
+              maxLength={MAX_LARGO_NOMBRE}
+              onChange={(e) => {
+                setNuevoNombre(e.target.value)
+                setError(null)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setEditando(false)
+              }}
+              aria-label={`Nuevo nombre para ${archivo.nombre}`}
+              className="h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            />
+            {extension && (
+              <span className="shrink-0 text-sm text-muted-foreground">{extension}</span>
+            )}
+            <button
+              type="submit"
+              disabled={guardando}
+              aria-label="Guardar nombre"
+              title="Guardar"
+              className="flex size-9 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-wait"
+            >
+              {guardando ? (
+                <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Check className="size-4" aria-hidden="true" />
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={guardando}
+              onClick={() => setEditando(false)}
+              aria-label="Cancelar"
+              title="Cancelar"
+              className="flex size-9 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              <X className="size-4" aria-hidden="true" />
+            </button>
+          </form>
+        ) : (
+          <span className="truncate text-sm font-medium">{archivo.nombre}</span>
+        )}
         <span className="truncate text-xs text-muted-foreground">
           {archivo.materia} · subido el {fecha(archivo.fecha)}
           {archivo.autor && ` · por ${archivo.autor}`}
@@ -625,10 +717,22 @@ function FilaArchivoAdmin({
       <span className="shrink-0 text-sm font-medium tabular-nums">
         {formatearTamano(archivo.tamano)}
       </span>
+      {!editando && (
+        <button
+          type="button"
+          onClick={empezarEdicion}
+          disabled={ocupado}
+          aria-label={`Cambiar el nombre de ${archivo.nombre}`}
+          title="Cambiar nombre"
+          className="flex size-9 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:border-primary/60 hover:text-primary focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
+          <Pencil className="size-4" aria-hidden="true" />
+        </button>
+      )}
       <button
         type="button"
         onClick={eliminar}
-        disabled={eliminando}
+        disabled={ocupado}
         aria-label={`Eliminar ${archivo.nombre}`}
         title="Eliminar archivo"
         className="flex size-9 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:border-destructive/60 hover:text-destructive focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-wait"

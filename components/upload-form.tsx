@@ -1,19 +1,26 @@
 'use client'
 
 import { useId, useRef, useState } from 'react'
-import { AlertCircle, CheckCircle2, Circle, FileUp, Loader2, Lock, X } from 'lucide-react'
+import { CheckCircle2, FileUp, Loader2, Lock } from 'lucide-react'
 import { BotonGoogle } from '@/components/boton-google'
 import { PedidoColaborador } from '@/components/pedido-colaborador'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import {
+  CUATRIMESTRES,
+  EXAMENES,
   formatearTamano,
+  limpiarTexto,
   MAX_BYTES,
+  MAX_LARGO_PROFESOR,
   MIME_PERMITIDOS,
+  nombreDelArchivo,
   puedeSubir,
   subirMaterial,
   TIPOS,
   useMaterias,
+  type Cuatrimestre,
+  type TipoExamen,
   type TipoMaterial,
 } from '@/lib/repositorio'
 import { useSesion } from '@/lib/sesion'
@@ -21,19 +28,11 @@ import { useSesion } from '@/lib/sesion'
 const ANIO_ACTUAL = new Date().getFullYear()
 const ANIOS = Array.from({ length: ANIO_ACTUAL - 1999 }, (_, i) => ANIO_ACTUAL - i)
 
-const MAX_ARCHIVOS_POR_TANDA = 10
-
-type EstadoItem =
-  | { tipo: 'pendiente' }
+type Estado =
+  | { tipo: 'inactivo' }
   | { tipo: 'subiendo' }
-  | { tipo: 'error'; mensaje: string; reintentable: boolean }
-  | { tipo: 'ok'; url: string }
-
-interface Item {
-  clave: string
-  archivo: File
-  estado: EstadoItem
-}
+  | { tipo: 'error'; mensaje: string }
+  | { tipo: 'ok'; nombre: string; url: string }
 
 function validarArchivo(file: File): string | null {
   if (!(MIME_PERMITIDOS as readonly string[]).includes(file.type)) {
@@ -44,17 +43,9 @@ function validarArchivo(file: File): string | null {
   return null
 }
 
-// Los que fallaron en el servidor (sin conexión, límite por hora) se pueden volver a intentar.
-function porSubir(it: Item) {
-  return it.estado.tipo === 'pendiente' || (it.estado.tipo === 'error' && it.estado.reintentable)
-}
-
-function claveDe(file: File) {
-  return `${file.name}-${file.size}-${file.lastModified}`
-}
-
 const campoClase =
-  'h-10 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50'
+  'h-10 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-60'
+const campoConError = 'border-destructive ring-3 ring-destructive/30'
 
 export function UploadForm() {
   const { estado, usuario } = useSesion()
@@ -98,8 +89,8 @@ function MarcoSubida({ activo, children }: { activo: boolean; children: React.Re
           Subir material
         </h2>
         <p className="text-sm leading-relaxed text-muted-foreground">
-          PDF, JPG o PNG de hasta 20 MB cada uno, hasta {MAX_ARCHIVOS_POR_TANDA} por vez. Se guardan en
-          el Drive del proyecto.
+          Un archivo por vez: PDF, JPG o PNG de hasta 20 MB. Mejor PDF, que pesa menos. Se guarda
+          en el Drive del proyecto con un nombre armado con los datos que elijas.
         </p>
       </div>
 
@@ -116,109 +107,91 @@ function MarcoSubida({ activo, children }: { activo: boolean; children: React.Re
 function FormularioSubida() {
   const { obtenerToken } = useSesion()
   const { data: materias, mutate } = useMaterias()
-  const [items, setItems] = useState<Item[]>([])
-  const [tipo, setTipo] = useState<TipoMaterial>('examen')
-  const [subiendo, setSubiendo] = useState(false)
-  const [aviso, setAviso] = useState<string | null>(null)
-  const [arrastrando, setArrastrando] = useState(false)
+  const [archivo, setArchivo] = useState<File | null>(null)
   const [materia, setMateria] = useState('')
-  const [faltaMateria, setFaltaMateria] = useState(false)
+  const [tipo, setTipo] = useState<TipoMaterial>('examen')
+  const [anio, setAnio] = useState(ANIO_ACTUAL)
+  const [cuatrimestre, setCuatrimestre] = useState<Cuatrimestre>(1)
+  const [examen, setExamen] = useState<TipoExamen | ''>('')
+  const [profesor, setProfesor] = useState('')
+  const [estado, setEstado] = useState<Estado>({ tipo: 'inactivo' })
+  const [faltante, setFaltante] = useState<'materia' | 'examen' | null>(null)
+  const [arrastrando, setArrastrando] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const materiaRef = useRef<HTMLSelectElement>(null)
+  const examenRef = useRef<HTMLSelectElement>(null)
   const ids = {
     materia: useId(),
     materiaError: useId(),
     anio: useId(),
+    cuatrimestre: useId(),
+    examen: useId(),
+    examenError: useId(),
+    profesor: useId(),
     archivo: useId(),
     ayuda: useId(),
   }
+  const subiendo = estado.tipo === 'subiendo'
 
-  function pedirMateria() {
-    setFaltaMateria(true)
-    materiaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    materiaRef.current?.focus({ preventScroll: true })
+  function marcarFaltante(campo: 'materia' | 'examen') {
+    setFaltante(campo)
+    const ref = campo === 'materia' ? materiaRef : examenRef
+    ref.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    ref.current?.focus({ preventScroll: true })
   }
 
-  function actualizarItem(clave: string, estado: EstadoItem) {
-    setItems((prev) => prev.map((it) => (it.clave === clave ? { ...it, estado } : it)))
-  }
-
-  function agregarArchivos(lista: FileList | null | undefined) {
-    if (!lista?.length || subiendo) return
-    // Lo ya subido se descarta al elegir una tanda nueva.
-    const actuales = items.filter((it) => it.estado.tipo !== 'ok')
-    const claves = new Set(actuales.map((it) => it.clave))
-    const nuevos: Item[] = []
-    for (const file of Array.from(lista)) {
-      const clave = claveDe(file)
-      if (claves.has(clave)) continue
-      claves.add(clave)
-      const error = validarArchivo(file)
-      nuevos.push({
-        clave,
-        archivo: file,
-        estado: error
-          ? { tipo: 'error', mensaje: error, reintentable: false }
-          : { tipo: 'pendiente' },
-      })
-    }
-    const todos = [...actuales, ...nuevos]
-    if (todos.length > MAX_ARCHIVOS_POR_TANDA) {
-      setAviso(`Podés subir hasta ${MAX_ARCHIVOS_POR_TANDA} archivos por vez.`)
-      setItems(todos.slice(0, MAX_ARCHIVOS_POR_TANDA))
-    } else {
-      setAviso(null)
-      setItems(todos)
-    }
+  function elegirArchivo(file: File | undefined) {
+    if (!file || subiendo) return
     if (inputRef.current) inputRef.current.value = ''
-    if (!materia && nuevos.some((it) => it.estado.tipo === 'pendiente')) pedirMateria()
-  }
-
-  function quitarItem(clave: string) {
-    setItems((prev) => prev.filter((it) => it.clave !== clave))
+    const error = validarArchivo(file)
+    if (error) {
+      setArchivo(null)
+      setEstado({ tipo: 'error', mensaje: error })
+      return
+    }
+    setArchivo(file)
+    setEstado({ tipo: 'inactivo' })
+    if (!materia) marcarFaltante('materia')
   }
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
-    const aSubir = items.filter(porSubir)
-    if (!aSubir.length) {
-      setAviso('Elegí al menos un archivo para subir.')
+    if (!materia) return marcarFaltante('materia')
+    if (tipo === 'examen' && !examen) return marcarFaltante('examen')
+    if (!archivo) {
+      setEstado({ tipo: 'error', mensaje: 'Elegí el archivo que querés subir.' })
       return
     }
-    if (!materia) {
-      pedirMateria()
-      return
+    const website = String(new FormData(e.currentTarget).get('website') ?? '')
+    setEstado({ tipo: 'subiendo' })
+    try {
+      const subido = await subirMaterial({
+        token: obtenerToken(),
+        materia,
+        tipo,
+        anio,
+        cuatrimestre,
+        examen: tipo === 'examen' && examen ? examen : undefined,
+        profesor: limpiarTexto(profesor, MAX_LARGO_PROFESOR) || undefined,
+        archivo,
+        website,
+      })
+      setEstado({ tipo: 'ok', nombre: subido.nombre, url: subido.url })
+      // Se conservan materia, año y cuatrimestre: lo habitual es subir varias cosas de la misma cursada.
+      setArchivo(null)
+      setExamen('')
+      mutate()
+    } catch (err) {
+      setEstado({
+        tipo: 'error',
+        mensaje: err instanceof Error ? err.message : 'No se pudo subir el archivo.',
+      })
     }
-    const form = new FormData(e.currentTarget)
-    const anio = Number(form.get('anio'))
-    const website = String(form.get('website') ?? '')
-
-    setAviso(null)
-    setSubiendo(true)
-    let subidos = 0
-    // De a uno: Apps Script procesa las subidas en fila y así cada archivo muestra su propio resultado.
-    for (const it of aSubir) {
-      actualizarItem(it.clave, { tipo: 'subiendo' })
-      try {
-        // Se pide en cada archivo: en una tanda larga el token puede vencer en el medio.
-        const token = obtenerToken()
-        const subido = await subirMaterial({ token, materia, tipo, anio, archivo: it.archivo, website })
-        actualizarItem(it.clave, { tipo: 'ok', url: subido.url })
-        subidos++
-      } catch (err) {
-        actualizarItem(it.clave, {
-          tipo: 'error',
-          mensaje: err instanceof Error ? err.message : 'No se pudo subir el archivo.',
-          reintentable: true,
-        })
-      }
-    }
-    setSubiendo(false)
-    if (subidos > 0) mutate()
   }
 
-  const pendientes = items.filter(porSubir).length
-  const subidosOk = items.filter((it) => it.estado.tipo === 'ok').length
+  const nombreFinal = archivo
+    ? nombreDelArchivo({ anio, tipo, cuatrimestre, examen, profesor, mimeType: archivo.type })
+    : null
 
   return (
     <MarcoSubida activo={subiendo}>
@@ -230,20 +203,16 @@ function FormularioSubida() {
           <select
             ref={materiaRef}
             id={ids.materia}
-            name="materia"
             required
             disabled={!materias?.length || subiendo}
             value={materia}
             onChange={(e) => {
               setMateria(e.target.value)
-              setFaltaMateria(false)
+              if (faltante === 'materia') setFaltante(null)
             }}
-            aria-invalid={faltaMateria}
-            aria-describedby={faltaMateria ? ids.materiaError : undefined}
-            className={cn(
-              campoClase,
-              faltaMateria && 'border-destructive ring-3 ring-destructive/30',
-            )}
+            aria-invalid={faltante === 'materia'}
+            aria-describedby={faltante === 'materia' ? ids.materiaError : undefined}
+            className={cn(campoClase, faltante === 'materia' && campoConError)}
           >
             <option value="" disabled>
               {materias ? 'Elegí una materia' : 'Cargando materias…'}
@@ -254,14 +223,14 @@ function FormularioSubida() {
               </option>
             ))}
           </select>
-          {faltaMateria && (
+          {faltante === 'materia' && (
             <p id={ids.materiaError} role="alert" className="text-sm text-destructive">
-              Elegí la materia a la que pertenecen los archivos.
+              Elegí la materia a la que pertenece el archivo.
             </p>
           )}
         </div>
 
-        <fieldset className="flex flex-col gap-1.5">
+        <fieldset className="flex flex-col gap-1.5" disabled={subiendo}>
           <legend className="mb-1.5 text-sm font-medium">Tipo</legend>
           <div className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1">
             {TIPOS.map((t) => (
@@ -279,7 +248,10 @@ function FormularioSubida() {
                   name="tipo"
                   value={t.value}
                   checked={tipo === t.value}
-                  onChange={() => setTipo(t.value)}
+                  onChange={() => {
+                    setTipo(t.value)
+                    if (faltante === 'examen') setFaltante(null)
+                  }}
                   className="sr-only"
                 />
                 {t.label}
@@ -288,22 +260,99 @@ function FormularioSubida() {
           </div>
         </fieldset>
 
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor={ids.anio} className="text-sm font-medium">
-            Año
-          </label>
-          <select id={ids.anio} name="anio" defaultValue={ANIO_ACTUAL} className={campoClase}>
-            {ANIOS.map((a) => (
-              <option key={a} value={a}>
-                {a}
+        <div className="grid grid-cols-2 gap-3">
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor={ids.anio} className="text-sm font-medium">
+              Año
+            </label>
+            <select
+              id={ids.anio}
+              value={anio}
+              disabled={subiendo}
+              onChange={(e) => setAnio(Number(e.target.value))}
+              className={campoClase}
+            >
+              {ANIOS.map((a) => (
+                <option key={a} value={a}>
+                  {a}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor={ids.cuatrimestre} className="text-sm font-medium">
+              Cuatrimestre
+            </label>
+            <select
+              id={ids.cuatrimestre}
+              value={cuatrimestre}
+              disabled={subiendo}
+              onChange={(e) => setCuatrimestre(Number(e.target.value) as Cuatrimestre)}
+              className={campoClase}
+            >
+              {CUATRIMESTRES.map((c) => (
+                <option key={c.value} value={c.value}>
+                  {c.corto}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {tipo === 'examen' && (
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor={ids.examen} className="text-sm font-medium">
+              ¿Qué examen es?
+            </label>
+            <select
+              ref={examenRef}
+              id={ids.examen}
+              value={examen}
+              disabled={subiendo}
+              onChange={(e) => {
+                setExamen(e.target.value as TipoExamen)
+                if (faltante === 'examen') setFaltante(null)
+              }}
+              aria-invalid={faltante === 'examen'}
+              aria-describedby={faltante === 'examen' ? ids.examenError : undefined}
+              className={cn(campoClase, faltante === 'examen' && campoConError)}
+            >
+              <option value="" disabled>
+                Elegí el examen
               </option>
-            ))}
-          </select>
+              {EXAMENES.map((x) => (
+                <option key={x.value} value={x.value}>
+                  {x.label}
+                </option>
+              ))}
+            </select>
+            {faltante === 'examen' && (
+              <p id={ids.examenError} role="alert" className="text-sm text-destructive">
+                Elegí si es un parcial, un recuperatorio o un final.
+              </p>
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor={ids.profesor} className="text-sm font-medium">
+            Profesor <span className="font-normal text-muted-foreground">(opcional)</span>
+          </label>
+          <input
+            id={ids.profesor}
+            value={profesor}
+            disabled={subiendo}
+            onChange={(e) => setProfesor(e.target.value)}
+            maxLength={MAX_LARGO_PROFESOR}
+            placeholder="Ej.: Pérez"
+            autoComplete="off"
+            className={campoClase}
+          />
         </div>
 
         <div className="flex flex-col gap-1.5">
           <label htmlFor={ids.archivo} className="text-sm font-medium">
-            Archivos
+            Archivo
           </label>
           <div
             onDragOver={(e) => {
@@ -314,7 +363,7 @@ function FormularioSubida() {
             onDrop={(e) => {
               e.preventDefault()
               setArrastrando(false)
-              agregarArchivos(e.dataTransfer.files)
+              elegirArchivo(e.dataTransfer.files[0])
             }}
             className={cn(
               'relative flex flex-col items-center gap-2 rounded-lg border-2 border-dashed px-4 py-6 text-center transition-colors has-focus-visible:ring-3 has-focus-visible:ring-ring/50',
@@ -324,64 +373,36 @@ function FormularioSubida() {
             )}
           >
             <FileUp className="size-6 text-muted-foreground" aria-hidden="true" />
-            <p id={ids.ayuda} className="text-sm leading-relaxed text-muted-foreground">
-              <span className="font-medium text-primary">Elegí uno o varios archivos</span> o
-              arrastralos acá
-            </p>
+            {archivo ? (
+              <p className="flex max-w-full flex-col text-sm">
+                <span className="truncate font-medium">{archivo.name}</span>
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {formatearTamano(archivo.size)} · tocá para cambiarlo
+                </span>
+              </p>
+            ) : (
+              <p id={ids.ayuda} className="text-sm leading-relaxed text-muted-foreground">
+                <span className="font-medium text-primary">Elegí un archivo</span> o arrastralo acá
+              </p>
+            )}
             <input
               ref={inputRef}
               id={ids.archivo}
               type="file"
-              multiple
               disabled={subiendo}
               accept="application/pdf,image/jpeg,image/png"
               aria-describedby={ids.ayuda}
-              onChange={(e) => agregarArchivos(e.target.files)}
+              onChange={(e) => elegirArchivo(e.target.files?.[0])}
               className="absolute inset-0 cursor-pointer opacity-0"
             />
           </div>
         </div>
 
-        {items.length > 0 && (
-          <ul className="flex flex-col gap-1.5" aria-label="Archivos elegidos">
-            {items.map((it) => (
-              <li
-                key={it.clave}
-                className="flex items-start gap-2 rounded-lg border border-border px-3 py-2 text-sm"
-              >
-                <IconoEstado estado={it.estado} />
-                <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate font-medium">{it.archivo.name}</span>
-                  <span className="text-xs text-muted-foreground tabular-nums">
-                    {formatearTamano(it.archivo.size)}
-                  </span>
-                  {it.estado.tipo === 'error' && (
-                    <span className="text-xs text-destructive">{it.estado.mensaje}</span>
-                  )}
-                  {it.estado.tipo === 'ok' && (
-                    <a
-                      href={it.estado.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-xs font-medium text-primary underline-offset-4 hover:underline"
-                    >
-                      Ver archivo
-                    </a>
-                  )}
-                </div>
-                {!subiendo && it.estado.tipo !== 'ok' && (
-                  <button
-                    type="button"
-                    onClick={() => quitarItem(it.clave)}
-                    aria-label={`Quitar ${it.archivo.name}`}
-                    className="rounded p-0.5 text-muted-foreground hover:text-foreground"
-                  >
-                    <X className="size-4" aria-hidden="true" />
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
+        {nombreFinal && (
+          <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm">
+            <p className="text-xs text-muted-foreground">Se va a guardar como</p>
+            <p className="font-medium break-words">{nombreFinal}</p>
+          </div>
         )}
 
         <div aria-hidden="true" className="hidden">
@@ -394,7 +415,7 @@ function FormularioSubida() {
         <Button
           type="submit"
           size="lg"
-          disabled={subiendo || !materias?.length || pendientes === 0}
+          disabled={subiendo || !materias?.length || !archivo}
           className="h-11 rounded-full font-display text-base font-semibold uppercase tracking-wider"
         >
           {subiendo ? (
@@ -402,24 +423,27 @@ function FormularioSubida() {
               <Loader2 className="animate-spin" aria-hidden="true" />
               Subiendo…
             </>
-          ) : items.some((it) => it.estado.tipo === 'error' && it.estado.reintentable) ? (
-            'Reintentar'
-          ) : pendientes > 1 ? (
-            `Subir ${pendientes} archivos`
           ) : (
             'Subir'
           )}
         </Button>
 
         <div aria-live="polite" className="text-sm leading-relaxed">
-          {aviso && <p className="text-destructive">{aviso}</p>}
-          {!subiendo && subidosOk > 0 && (
+          {estado.tipo === 'error' && <p className="text-destructive">{estado.mensaje}</p>}
+          {estado.tipo === 'ok' && (
             <p className="flex items-start gap-2">
               <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-500" aria-hidden="true" />
               <span>
-                {subidosOk === 1
-                  ? 'Listo, se subió 1 archivo. Gracias por compartir.'
-                  : `Listo, se subieron ${subidosOk} archivos. Gracias por compartir.`}
+                Listo, se subió <span className="font-medium">{estado.nombre}</span>. Gracias por
+                compartir.{' '}
+                <a
+                  href={estado.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-medium text-primary underline-offset-4 hover:underline"
+                >
+                  Ver archivo
+                </a>
               </span>
             </p>
           )}
@@ -427,18 +451,4 @@ function FormularioSubida() {
       </form>
     </MarcoSubida>
   )
-}
-
-function IconoEstado({ estado }: { estado: EstadoItem }) {
-  const clase = 'mt-0.5 size-4 shrink-0'
-  switch (estado.tipo) {
-    case 'subiendo':
-      return <Loader2 className={cn(clase, 'animate-spin text-primary')} aria-label="Subiendo" />
-    case 'ok':
-      return <CheckCircle2 className={cn(clase, 'text-emerald-500')} aria-label="Subido" />
-    case 'error':
-      return <AlertCircle className={cn(clase, 'text-destructive')} aria-label="Error" />
-    default:
-      return <Circle className={cn(clase, 'text-muted-foreground')} aria-label="Pendiente" />
-  }
 }

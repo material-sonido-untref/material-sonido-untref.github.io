@@ -14,6 +14,69 @@ export const TIPOS = [
 
 export type TipoMaterial = (typeof TIPOS)[number]['value']
 
+export const CUATRIMESTRES = [
+  { value: 1, label: '1er cuatrimestre', corto: '1.º' },
+  { value: 2, label: '2do cuatrimestre', corto: '2.º' },
+] as const
+
+export type Cuatrimestre = (typeof CUATRIMESTRES)[number]['value']
+
+export const EXAMENES = [
+  { value: 'parcial1', label: '1er parcial' },
+  { value: 'parcial2', label: '2do parcial' },
+  { value: 'parcial3', label: '3er parcial' },
+  { value: 'recuperatorio1', label: '1er recuperatorio' },
+  { value: 'recuperatorio2', label: '2do recuperatorio' },
+  { value: 'recuperatorio3', label: '3er recuperatorio' },
+  { value: 'final', label: 'Final' },
+] as const
+
+export type TipoExamen = (typeof EXAMENES)[number]['value']
+
+export const MAX_LARGO_PROFESOR = 60
+
+const EXTENSION_POR_MIME: Record<string, string> = {
+  'application/pdf': 'pdf',
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+}
+
+/** Mismo criterio que el backend: sin caracteres que Drive o Windows no aceptan. */
+export function limpiarTexto(texto: string, maximo: number) {
+  return texto
+    .replace(/[\\/:*?"<>|]/g, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maximo)
+    .trim()
+}
+
+/**
+ * Nombre con el que queda el archivo: año - tipo - cuatrimestre - examen - profesor.
+ * Lo arma el backend; acá se usa para mostrarlo antes de subir.
+ */
+export function nombreDelArchivo(datos: {
+  anio: number
+  tipo: TipoMaterial
+  cuatrimestre: Cuatrimestre
+  examen?: TipoExamen | ''
+  profesor?: string
+  mimeType: string
+}) {
+  const partes: string[] = [
+    String(datos.anio),
+    TIPOS.find((t) => t.value === datos.tipo)?.label ?? 'Otro',
+    CUATRIMESTRES.find((c) => c.value === datos.cuatrimestre)?.label ?? '',
+  ]
+  if (datos.tipo === 'examen' && datos.examen) {
+    partes.push(EXAMENES.find((e) => e.value === datos.examen)?.label ?? '')
+  }
+  const profesor = limpiarTexto(datos.profesor ?? '', MAX_LARGO_PROFESOR)
+  if (profesor) partes.push(`Prof. ${profesor}`)
+  return `${partes.filter(Boolean).join(' - ')}.${EXTENSION_POR_MIME[datos.mimeType] ?? 'pdf'}`
+}
+
 /** Lo que ve cualquiera en el listado: el enlace se pide aparte, con sesión. */
 export interface Archivo {
   clave: string
@@ -183,6 +246,17 @@ export async function adminEliminar(token: string, clave: string) {
   await enviar<Record<string, never>>({ accion: 'admin_eliminar', token, clave })
 }
 
+/** Cambia el nombre visible; la extensión la mantiene el backend. Devuelve el nombre final. */
+export async function adminRenombrar(token: string, clave: string, nombre: string) {
+  const { archivo } = await enviar<{ archivo: { nombre: string } }>({
+    accion: 'admin_renombrar',
+    token,
+    clave,
+    nombre,
+  })
+  return archivo.nombre
+}
+
 export async function adminCambiarRol(token: string, email: string, rol: Rol) {
   await enviar<{ usuario: { email: string; rol: Rol } }>({ accion: 'admin_rol', token, email, rol })
 }
@@ -215,16 +289,20 @@ export interface DatosSubida {
   materia: string
   tipo: TipoMaterial
   anio: number
+  cuatrimestre: Cuatrimestre
+  /** Solo para exámenes. */
+  examen?: TipoExamen
+  profesor?: string
   archivo: File
   website: string
 }
 
+/** El nombre original del archivo no se manda: el backend arma uno con los datos elegidos. */
 export async function subirMaterial({ archivo, ...campos }: DatosSubida) {
   const data = await leerComoBase64(archivo)
   const { archivo: subido } = await enviar<{ archivo: { id: string; nombre: string; url: string } }>({
     accion: 'subir',
     ...campos,
-    nombre: archivo.name,
     mimeType: archivo.type,
     data,
   })
